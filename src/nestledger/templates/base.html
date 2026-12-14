@@ -5,8 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}NestLedger{% endblock %} | NestLedger</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
-  {% block styles %}{% endblock %}
-</head>
+  {% block styles %}{% endblock %}</head>
 <body class="{% block body_class %}{% endblock %}">
   <main class="shell {% block main_class %}{% endblock %}">
     {% include "partials/nav.html" %}
@@ -17,6 +16,7 @@
     {% endwith %}
     {% block content %}{% endblock %}
   </main>
+  <script src="{{ url_for('static', filename='api.js') }}"></script>
   <script>
     const mobileNav = window.matchMedia("(max-width: 520px), (hover: none)");
     const navMenus = Array.from(document.querySelectorAll(".nav-menu"));

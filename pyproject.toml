@@ -11,6 +11,7 @@ requires-python = ">=3.10"
 dependencies = [
     "Flask>=3.1,<4",
     "gunicorn>=23,<24",
+    "python-dotenv>=1.0,<2",
 ]
 
 [project.scripts]
@@ -22,6 +23,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 nestledger = [
     "static/*.css",
+    "static/*.js",
     "templates/*.html",
     "templates/*/*.html",
     "templates/*/*/*.html",

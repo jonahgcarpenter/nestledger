@@ -307,6 +307,18 @@ def list_categories():
     return get_db().execute("SELECT * FROM categories ORDER BY id").fetchall()
 
 
+def get_category(category_id):
+    return get_db().execute(
+        "SELECT * FROM categories WHERE id = ?", (category_id,)
+    ).fetchone()
+
+
+def get_category_by_name(name):
+    return get_db().execute(
+        "SELECT * FROM categories WHERE name = ? COLLATE NOCASE", (name,)
+    ).fetchone()
+
+
 def create_category(name):
     with get_db() as db:
         return db.execute("INSERT INTO categories(name) VALUES (?)", (name,)).lastrowid
@@ -672,12 +684,33 @@ def get_import_by_hash(content_sha256):
 
 
 def list_imports(status=None):
-    sql = "SELECT * FROM imports"
+    sql = """SELECT i.*,
+                    (SELECT COUNT(*) FROM transactions t
+                     WHERE t.import_id = i.id) AS transaction_count
+             FROM imports i"""
     params = ()
     if status is not None:
-        sql += " WHERE status = ?"
+        sql += " WHERE i.status = ?"
         params = (status,)
-    return get_db().execute(sql + " ORDER BY created_at DESC, id DESC", params).fetchall()
+    return (
+        get_db()
+        .execute(sql + " ORDER BY i.created_at DESC, i.id DESC", params)
+        .fetchall()
+    )
+
+
+def list_statement_months():
+    return [
+        row["month"]
+        for row in get_db()
+        .execute(
+            """SELECT DISTINCT substr(statement_posting_date, 1, 7) AS month
+               FROM imports
+               WHERE statement_posting_date IS NOT NULL
+               ORDER BY month DESC"""
+        )
+        .fetchall()
+    ]
 
 
 def list_card_names(status="confirmed"):
@@ -901,7 +934,8 @@ def list_transactions(
 
 def transaction_summary(
     *, import_id=None, status="confirmed", include_excluded=False,
-    statement_posting_from=None, statement_posting_to=None
+    statement_posting_from=None, statement_posting_to=None,
+    category_id=None, card_name=None, query=None, date_from=None, date_to=None,
 ):
     clauses = []
     params = []
@@ -913,6 +947,21 @@ def transaction_summary(
         params.append(status)
     if not include_excluded:
         clauses.append("t.excluded = 0")
+    if category_id is not None:
+        clauses.append("t.category_id = ?")
+        params.append(category_id)
+    if card_name:
+        clauses.append("i.card_name = ?")
+        params.append(card_name)
+    if query:
+        clauses.append("(t.merchant LIKE ? OR t.original_description LIKE ?)")
+        params.extend((f"%{query}%", f"%{query}%"))
+    if date_from:
+        clauses.append("t.transaction_date >= ?")
+        params.append(date_from)
+    if date_to:
+        clauses.append("t.transaction_date <= ?")
+        params.append(date_to)
     if statement_posting_from:
         clauses.append("i.statement_posting_date >= ?")
         params.append(statement_posting_from)
@@ -938,6 +987,18 @@ def get_transaction(transaction_id):
     ).fetchone()
 
 
+def get_transaction_detail(transaction_id):
+    return get_db().execute(
+        """SELECT t.*, c.name AS category_name, i.status AS import_status,
+                  i.card_name AS card_name
+           FROM transactions t
+           JOIN imports i ON i.id = t.import_id
+           LEFT JOIN categories c ON c.id = t.category_id
+           WHERE t.id = ?""",
+        (transaction_id,),
+    ).fetchone()
+
+
 def list_filters():
     return get_db().execute(
         """SELECT r.*, c.name AS category_name FROM merchant_rules r
@@ -945,6 +1006,24 @@ def list_filters():
            ORDER BY CASE r.match_type WHEN 'exact' THEN 0 ELSE 1 END,
                     length(r.pattern) DESC, r.pattern"""
     ).fetchall()
+
+
+def get_filter(filter_id):
+    return get_db().execute(
+        """SELECT r.*, c.name AS category_name FROM merchant_rules r
+           LEFT JOIN categories c ON c.id = r.category_id
+           WHERE r.id = ?""",
+        (filter_id,),
+    ).fetchone()
+
+
+def get_filter_by_pattern(pattern, match_type):
+    return get_db().execute(
+        """SELECT r.*, c.name AS category_name FROM merchant_rules r
+           LEFT JOIN categories c ON c.id = r.category_id
+           WHERE r.pattern = ? COLLATE NOCASE AND r.match_type = ?""",
+        (pattern, match_type),
+    ).fetchone()
 
 
 def create_filter(pattern, match_type, category_id=None, excluded=False):

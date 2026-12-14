@@ -11,8 +11,7 @@
     <p class="intro">The CSVs passed validation. Assign each strategy a risk score from 1 to 10 before saving it to NestLedger.</p>
   </header>
 
-  <form class="strategy-draft-form" method="post">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <form class="strategy-draft-form" id="strategyDraftForm" data-batch-id="{{ batch.id }}">
     <section class="panel strategy-draft-list" aria-label="Strategies awaiting confirmation">
       {% for item in batch["items"] %}
         <article class="strategy-draft-row">
@@ -23,7 +22,7 @@
           </div>
           <div class="strategy-draft-risk">
             <label for="riskScore{{ item.id }}">Risk score (1-10)</label>
-            <input id="riskScore{{ item.id }}" name="risk_score" type="number" min="1" max="10" step="1" value="{{ submitted_scores[loop.index0] if submitted_scores|length > loop.index0 else 0 }}" required>
+            <input id="riskScore{{ item.id }}" name="risk_score" type="number" min="1" max="10" step="1" value="{{ submitted_scores[loop.index0] if submitted_scores|length > loop.index0 else 0 }}" required data-risk-input>
           </div>
         </article>
       {% endfor %}
@@ -31,12 +30,44 @@
     <div class="review-actions actions-offset">
       <a class="button" href="{{ url_for('import_strategy') }}">Back to upload</a>
       <div class="actions">
-        <button class="button danger" type="submit" form="delete-strategy-draft">Delete draft</button>
+        <button class="button danger" type="button" id="deleteDraftBtn">Delete draft</button>
         <button class="button primary" type="submit">{% if batch.replacement_strategy_id %}Confirm replacement{% else %}Confirm import{% endif %}</button>
       </div>
     </div>
   </form>
-  <form id="delete-strategy-draft" action="{{ url_for('delete_strategy_import', batch_id=batch.id) }}" method="post" onsubmit="return confirm('Delete this strategy import draft?');">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  </form>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const api = window.NestLedgerApi;
+  const form = document.getElementById("strategyDraftForm");
+  if (!form) return;
+  const batchId = form.dataset.batchId;
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const risk_scores = Array.from(form.querySelectorAll("[data-risk-input]")).map((el) => Number(el.value));
+    try {
+      await api.apiFetch("/api/strategies/imports/" + batchId + "/confirm", {
+        method: "POST",
+        body: JSON.stringify({ risk_scores }),
+      });
+      api.flash("Strategies imported.", "success");
+      window.location.href = "/ira/strategies";
+    } catch (err) {
+      api.flash(err.message, "error");
+    }
+  });
+
+  document.getElementById("deleteDraftBtn").addEventListener("click", async () => {
+    if (!window.confirm("Delete this strategy import draft?")) return;
+    try {
+      await api.apiFetch("/api/strategies/imports/" + batchId, { method: "DELETE" });
+      window.location.href = "/ira/strategies/import";
+    } catch (err) {
+      api.flash(err.message, "error");
+    }
+  });
+})();
+</script>
 {% endblock %}

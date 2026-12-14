@@ -41,6 +41,7 @@ content is sent to an external service.
 python -m venv .venv
 source .venv/bin/activate
 pip install -e .
+cp .env.example .env   # optional: set NESTLEDGER_API_TOKEN here
 python -m flask --app nestledger.app:app run --host=0.0.0.0 --port=5000 --reload
 ```
 
@@ -60,12 +61,113 @@ Run it with a persistent named volume for the SQLite database and uploaded state
 docker run --rm \
   --name nestledger \
   -p 127.0.0.1:8000:8000 \
-  -e SECRET_KEY="$(openssl rand -hex 32)" \
+  --env-file .env \
   -v nestledger-data:/app/data \
   nestledger
 ```
 
 Open `http://127.0.0.1:8000`
+
+The `--env-file .env` flag reads `NESTLEDGER_API_TOKEN` (and any other
+variables) from your local `.env`. Create it from `.env.example` first; omitting
+the flag leaves the API unauthenticated.
+
+## API
+
+NestLedger exposes a JSON API under `/api` for agents, scripts, and the web UI. At
+startup the app loads `.env` from the project root (or `NESTLEDGER_ROOT` when
+set). Real environment variables take precedence, so a Kubernetes Secret or
+`docker --env-file` can override the file.
+
+If `NESTLEDGER_API_TOKEN` is unset or blank, the API does not require
+authentication. If it is set, every endpoint except `/health` requires:
+
+```text
+Authorization: Bearer <NESTLEDGER_API_TOKEN>
+```
+
+For local use, copy the example file and fill in a token:
+
+```bash
+cp .env.example .env
+openssl rand -hex 32   # paste the result into .env
+```
+
+Then load it in your shell and call the API:
+
+```bash
+set -a
+. ./.env
+set +a
+
+export NESTLEDGER_URL="http://127.0.0.1:8000"
+export AUTH="Authorization: Bearer $NESTLEDGER_API_TOKEN"
+
+curl -s "$NESTLEDGER_URL/api/health"
+curl -s -H "$AUTH" "$NESTLEDGER_URL/api/context"
+curl -s -H "$AUTH" "$NESTLEDGER_URL/api/openapi.json"
+```
+
+Leaving the token blank makes every API endpoint reachable without
+authentication. Only do that on a trusted or local network; set a token for any
+shared or publicly reachable deployment.
+
+Upload one or more statement PDFs. A single upload returns the draft import
+(`201`), a duplicate returns the existing import (`200`), and a batch returns
+`207` with one result per file:
+
+```bash
+curl -s -H "$AUTH" -F "file=@statement.pdf" \
+  "$NESTLEDGER_URL/api/statements"
+
+curl -s -H "$AUTH" \
+  "$NESTLEDGER_URL/api/imports/1/transactions"
+
+curl -s -X PATCH -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"category_id": 1}' \
+  "$NESTLEDGER_URL/api/transactions/42"
+
+curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"assignments": [{"transaction_id": 43, "excluded": true}]}' \
+  "$NESTLEDGER_URL/api/transactions/bulk-categorize"
+
+curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"card_name": "Chase Freedom"}' \
+  "$NESTLEDGER_URL/api/imports/1/confirm"
+```
+
+Endpoint groups:
+
+- **Meta:** `GET /health`, `/`, `/openapi.json`, `/context`
+- **Statements:** `POST /statements`, `GET /imports`,
+  `GET|PATCH|DELETE /imports/{id}`, `GET /imports/{id}/transactions`,
+  `POST /imports/{id}/confirm`, `GET /imports/{id}/pdf`
+- **Transactions:** `GET /transactions`, `GET|PATCH /transactions/{id}`,
+  `POST /transactions/bulk-categorize`
+- **Categories:** `GET|POST /categories`, `GET|PATCH|DELETE /categories/{id}`
+- **Filters:** `GET|POST /filters`, `PATCH|DELETE /filters/{id}`
+- **Spending:** `GET /spending/summary`
+- **IRA strategies:** `GET|POST /strategies`, `GET|PUT|DELETE /strategies/{id-or-slug}`,
+  `POST /strategies/import`, `GET /strategies/imports`,
+  `GET|DELETE /strategies/imports/{id}`,
+  `POST /strategies/imports/{id}/confirm`
+
+Money is represented in integer cents as `amount_cents`; strategy weights use
+integer basis points as `allocation_bps` (10000 = 100%). Dates are ISO `YYYY-MM-DD`
+and statement months are `YYYY-MM`. Errors use:
+
+```json
+{"error": {"code": "validation_error", "message": "Enter a valid dollar amount"}}
+```
+
+Validation failures return `422`, missing resources `404`, and conflicts `409`.
+The full contract is available from `/api/openapi.json`.
+
+The web UI is a thin client over the same API: Flask in `app.py` only renders
+read-only HTML shells, all creates/updates/deletes from the browser go through
+`fetch()` to `/api` (see `static/api.js` with Bearer token from `localStorage`).
+There are no HTML form posts for mutations; `POST` to old HTML paths returns
+`404/405`.
 
 ## Tests
 
