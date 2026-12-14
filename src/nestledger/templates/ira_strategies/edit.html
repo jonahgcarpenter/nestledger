@@ -11,8 +11,7 @@
     <p class="intro">Changes are validated and saved atomically. Allocations must total exactly 100.00%.</p>
   </header>
 
-  <form method="post" id="strategyEditor">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <form id="strategyEditor" data-strategy-id="{{ portfolio.id }}" data-slug="{{ portfolio.slug }}">
     <section class="panel strategy-name-field">
       <div>
         <label for="strategyName">Strategy name</label>
@@ -85,5 +84,35 @@
       updateTotal();
     });
     updateTotal();
+
+    document.getElementById("strategyEditor").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const api = window.NestLedgerApi;
+      const form = event.target;
+      const strategyId = form.dataset.strategyId;
+      const name = document.getElementById("strategyName").value.trim();
+      const risk_score = Number(document.getElementById("strategyRiskScore").value);
+      const holdings = Array.from(rows.querySelectorAll(".holding-editor-row")).map((row) => {
+        const get = (n) => row.querySelector('[name="' + n + '"]').value.trim();
+        const pct = Number(row.querySelector('[name="allocation"]').value) || 0;
+        return {
+          category: get("category"),
+          asset: get("asset"),
+          ticker: get("ticker"),
+          allocation_bps: Math.round(pct * 100),
+        };
+      });
+      try {
+        // Same JSON contract agents use: PUT /api/strategies/{id}
+        await api.apiFetch("/api/strategies/" + strategyId, {
+          method: "PUT",
+          body: JSON.stringify({ name, risk_score, holdings }),
+        });
+        api.flash("Strategy saved.", "success");
+        window.location.href = "/ira/strategies";
+      } catch (err) {
+        api.flash(err.message, "error");
+      }
+    });
   </script>
 {% endblock %}

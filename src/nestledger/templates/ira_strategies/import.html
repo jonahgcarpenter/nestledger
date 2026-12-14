@@ -17,8 +17,7 @@
     </p>
   </header>
 
-  <form class="panel upload" method="post" enctype="multipart/form-data">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <form class="panel upload" id="strategyUploadForm" data-replace="{{ replacement.id if replacement else '' }}" enctype="multipart/form-data">
     {% if replacement %}<input type="hidden" name="replace" value="{{ replacement.id }}">{% endif %}
     <label class="drop-zone" id="strategyDropZone" for="strategyCsv" tabindex="0">
       <strong>{% if replacement %}Choose replacement CSV{% else %}Choose strategy CSVs{% endif %}</strong>
@@ -45,7 +44,7 @@
               <tr>
                 <td><strong>{{ draft.strategy_names }}</strong><br><span class="muted">{{ draft.strategy_count }} strateg{{ 'y' if draft.strategy_count == 1 else 'ies' }}</span></td>
                 <td class="muted">{{ draft.created_at }}</td>
-                <td class="money"><a class="button" href="{{ url_for('review_strategy_import', batch_id=draft.id) }}">Review</a></td>
+                <td class="money"><a class="button" href="{{ url_for('review_strategy_import', batch_id=draft.id) }}">Review</a> <button class="button danger" type="button" data-delete-batch="{{ draft.id }}">Delete</button></td>
               </tr>
             {% else %}
               <tr><td class="empty" colspan="3">No strategy drafts awaiting confirmation.</td></tr>
@@ -101,6 +100,41 @@
         input.files = event.dataTransfer.files;
         showSelectedFiles();
       }
+    });
+
+    document.getElementById("strategyUploadForm").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const files = Array.from(input.files);
+      if (!files.length) {
+        window.NestLedgerApi.flash("Choose a strategy CSV to import.", "error");
+        return;
+      }
+      const replaceId = event.target.dataset.replace;
+      const formData = new FormData();
+      files.forEach((f) => formData.append("files", f, f.name));
+      const url = replaceId ? "/api/strategies/import?replace=" + encodeURIComponent(replaceId) : "/api/strategies/import";
+      try {
+        const data = await window.NestLedgerApi.apiFetch(url, { method: "POST", body: formData });
+        window.location.href = "/ira/strategies/imports/" + data.batch.id;
+      } catch (err) {
+        if (err.code === "conflict" || (err.message && err.message.toLowerCase().includes("exists"))) {
+          window.NestLedgerApi.flash(err.message + " Use Replace to overwrite.", "error");
+        } else {
+          window.NestLedgerApi.flash(err.message, "error");
+        }
+      }
+    });
+
+    document.querySelectorAll("[data-delete-batch]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!window.confirm("Delete this strategy import draft?")) return;
+        try {
+          await window.NestLedgerApi.apiFetch("/api/strategies/imports/" + btn.dataset.deleteBatch, { method: "DELETE" });
+          window.location.reload();
+        } catch (err) {
+          window.NestLedgerApi.flash(err.message, "error");
+        }
+      });
     });
   </script>
 {% endblock %}

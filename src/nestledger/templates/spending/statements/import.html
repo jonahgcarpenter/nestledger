@@ -4,8 +4,7 @@
   <p class="eyebrow">Local statement import</p>
   <h2>Import Statements.</h2>
   <p class="lede">Upload a Chase, Capital One, Discover, Apple Card, or American Express PDF.</p>
-  <form class="panel upload" method="post" enctype="multipart/form-data">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <form class="panel upload" id="statementUploadForm" enctype="multipart/form-data">
     <label for="statements">Credit card statement PDFs</label>
     <label id="statementDropZone" class="drop-zone" for="statements" tabindex="0">
       <input class="file-input" id="statements" name="statements" type="file" accept="application/pdf,.pdf" multiple required>
@@ -27,6 +26,7 @@
       <button class="button primary" type="submit">Extract statements</button>
     </div>
   </form>
+  <div id="uploadResults" class="panel" hidden></div>
 
   <section class="section">
     <div class="section-head">
@@ -37,7 +37,7 @@
         <thead><tr><th>Card Name</th><th>Issuer</th><th>Period</th><th>Status</th><th>Original</th></tr></thead>
         <tbody>
           {% for item in imports %}
-            <tr><td><a href="{{ url_for('review_import', import_id=item.id) }}">{{ item.card_name or "Unnamed card" }}</a></td><td>{{ item.issuer }}</td><td>{{ item.statement_start or "?" }} to {{ item.statement_end or "?" }}</td><td>{{ item.status }}</td><td>{% if item.id in available_import_ids %}<a href="{{ url_for('view_statement_pdf', import_id=item.id) }}" target="_blank" rel="noopener">View PDF</a>{% else %}<span class="muted">Unavailable</span>{% endif %}</td></tr>
+            <tr><td><a href="{{ url_for('review_import', import_id=item.id) }}">{{ item.card_name or "Unnamed card" }}</a></td><td>{{ item.issuer }}</td><td>{{ item.statement_start or "?" }} to {{ item.statement_end or "?" }}</td><td>{{ item.status }}</td><td>{% if item.id in available_import_ids %}<a href="/api/imports/{{ item.id }}/pdf" target="_blank" rel="noopener">View PDF</a>{% else %}<span class="muted">Unavailable</span>{% endif %}</td></tr>
           {% else %}
             <tr><td class="empty" colspan="5">No statements have been submitted yet.</td></tr>
           {% endfor %}
@@ -52,6 +52,8 @@
   const fileInput = document.getElementById("statements");
   const dropZone = document.getElementById("statementDropZone");
   const selectedFiles = document.getElementById("selectedStatements");
+  const uploadForm = document.getElementById("statementUploadForm");
+  const uploadResults = document.getElementById("uploadResults");
   let dragDepth = 0;
 
   function showSelectedFiles() {
@@ -92,6 +94,71 @@
       fileInput.files = event.dataTransfer.files;
       showSelectedFiles();
     }
+  });
+
+  uploadForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const files = Array.from(fileInput.files);
+    if (!files.length) {
+      window.NestLedgerApi.flash("Choose one or more PDF statements to import.", "error");
+      return;
+    }
+    const formData = new FormData();
+    files.forEach((file) => formData.append("files", file, file.name));
+    const submitBtn = uploadForm.querySelector('button[type="submit"]');
+    submitBtn.disabled = true;
+    try {
+      const data = await window.NestLedgerApi.apiFetch("/api/statements", { method: "POST", body: formData });
+      // Single upload: {import} ; batch: {results: [...]}
+      if (data.import) {
+        window.location.href = "/spending/statements/" + data.import.id;
+        return;
+      }
+      const results = data.results || [];
+      const ok = results.filter((r) => r.status === "imported" || r.status === "duplicate");
+      if (results.length && ok.length === results.length && ok.length === 1) {
+        window.location.href = "/spending/statements/" + ok[0].import.id;
+        return;
+      }
+      uploadResults.hidden = false;
+      uploadResults.innerHTML = "";
+      const title = document.createElement("p");
+      title.innerHTML = "<strong>Upload results:</strong>";
+      uploadResults.append(title);
+      const list = document.createElement("ul");
+      results.forEach((r) => {
+        const li = document.createElement("li");
+        if (r.import) {
+          const a = document.createElement("a");
+          a.href = "/spending/statements/" + r.import.id;
+          a.textContent = (r.filename || "statement") + ": " + r.status;
+          li.append(a);
+        } else {
+          li.textContent = (r.filename || "statement") + ": " + (r.message || r.status);
+        }
+        list.append(li);
+      });
+      uploadResults.append(list);
+      if (ok.length) window.setTimeout(() => window.location.reload(), 1200);
+    } catch (err) {
+      window.NestLedgerApi.flash(err.message, "error");
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  // History delete via API (progressive enhancement)
+  document.querySelectorAll("[data-delete-import]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const importId = btn.getAttribute("data-delete-import");
+      if (!window.confirm("Delete this import and all of its transactions?")) return;
+      try {
+        await window.NestLedgerApi.apiFetch("/api/imports/" + importId, { method: "DELETE" });
+        window.location.reload();
+      } catch (err) {
+        window.NestLedgerApi.flash(err.message, "error");
+      }
+    });
   });
 </script>
 {% endblock %}

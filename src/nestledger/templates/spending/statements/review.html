@@ -7,15 +7,14 @@
     <span class="tag">{{ imported.filename }}</span><span class="tag">{{ imported.extraction_method|upper }}</span><span class="tag">{{ imported.statement_start or "Unknown start" }} to {{ imported.statement_end or "Unknown end" }}</span><span class="tag">{{ transactions|length }} rows</span>
   </div>
   {% if pdf_available %}
-    <div class="actions actions-leading"><a class="button" href="{{ url_for('view_statement_pdf', import_id=imported.id) }}" target="_blank" rel="noopener">View original PDF</a></div>
+    <div class="actions actions-leading"><a class="button" href="/api/imports/{{ imported.id }}/pdf" target="_blank" rel="noopener">View original PDF</a></div>
   {% else %}
     <p class="hint">The original PDF is unavailable. This can occur for imports created before PDF archiving was enabled.</p>
   {% endif %}
   {% if warnings %}<ul class="warnings">{% for warning in warnings[:8] %}<li>{{ warning }}</li>{% endfor %}</ul>{% endif %}
   {% if imported.status == "draft" %}<p class="lede">Rows shaded in coral need attention. Correct the merchant, date, amount, or category. Remember a merchant to create an exact category/exclusion filter for future imports.</p>{% else %}<p class="lede">Correct transaction details, categories, and exclusion options at any time. Saved changes update the spending analyzer immediately.</p>{% endif %}
 
-  <form method="post">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <form id="reviewForm" data-import-id="{{ imported.id }}" data-status="{{ imported.status }}">
     <div class="statement-card-field">
       <label for="card_name">Card name</label>
       <input id="card_name" name="card_name" value="{{ imported.card_name or '' }}" maxlength="100" placeholder="Chase Sapphire Preferred" required>
@@ -28,13 +27,13 @@
         <tbody>
           {% for row in transactions %}
             {% set prefix = "transaction-" ~ row.id ~ "-" %}
-            <tr{% if row.needs_review %} class="review-row"{% endif %}>
-              <td><input name="{{ prefix }}date" type="date" value="{{ row.transaction_date or '' }}"></td>
-              <td><input name="{{ prefix }}merchant" value="{{ row.merchant }}"></td>
+            <tr{% if row.needs_review %} class="review-row"{% endif %} data-transaction-id="{{ row.id }}">
+              <td><input name="{{ prefix }}date" type="date" value="{{ row.transaction_date or '' }}" data-field="date"></td>
+              <td><input name="{{ prefix }}merchant" value="{{ row.merchant }}" data-field="merchant"></td>
               <td class="muted">{{ row.original_description }}</td>
-              <td><select name="{{ prefix }}category"><option value="">Uncategorized</option>{% for category in categories %}<option value="{{ category.id }}"{% if row.category_id == category.id %} selected{% endif %}>{{ category.name }}</option>{% endfor %}</select></td>
-              <td><input name="{{ prefix }}amount" inputmode="decimal" value="{{ '%.2f'|format(row.amount_cents / 100) }}"></td>
-              <td><label class="check"><input name="{{ prefix }}excluded" type="checkbox"{% if row.excluded %} checked{% endif %}> Exclude</label><label class="check"><input name="{{ prefix }}save-rule" type="checkbox"> Remember merchant</label></td>
+              <td><select name="{{ prefix }}category" data-field="category"><option value="">Uncategorized</option>{% for category in categories %}<option value="{{ category.id }}"{% if row.category_id == category.id %} selected{% endif %}>{{ category.name }}</option>{% endfor %}</select></td>
+              <td><input name="{{ prefix }}amount" inputmode="decimal" value="{{ '%.2f'|format(row.amount_cents / 100) }}" data-field="amount"></td>
+              <td><label class="check"><input name="{{ prefix }}excluded" type="checkbox"{% if row.excluded %} checked{% endif %} data-field="excluded"> Exclude</label><label class="check"><input name="{{ prefix }}save-rule" type="checkbox" data-field="save-rule"> Remember merchant</label></td>
             </tr>
           {% endfor %}
         </tbody>
@@ -43,10 +42,100 @@
     <div class="review-actions actions-offset">
       <a class="button" href="{{ url_for('import_statement_pdf') }}">Back</a>
       <div class="actions">
-        {% if imported.status == "draft" %}<button class="button" name="action" value="save" type="submit" formnovalidate>Save draft</button><button class="button primary" name="action" value="confirm" type="submit">Confirm import</button>{% else %}<button class="button primary" name="action" value="save" type="submit">Save changes</button>{% endif %}
-        <button class="button danger" type="submit" form="delete-import" name="delete" value="1">Delete import</button>
+        {% if imported.status == "draft" %}<button class="button" data-action="save" type="submit" formnovalidate>Save draft</button><button class="button primary" data-action="confirm" type="submit">Confirm import</button>{% else %}<button class="button primary" data-action="save" type="submit">Save changes</button>{% endif %}
+        <button class="button danger" type="button" id="deleteImportBtn">Delete import</button>
       </div>
     </div>
   </form>
-  <form id="delete-import" action="{{ url_for('remove_import', import_id=imported.id) }}" method="post" onsubmit="return confirm('Delete this import and all of its transactions?')"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"></form>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const form = document.getElementById("reviewForm");
+  if (!form) return;
+  const importId = form.dataset.importId;
+  const api = window.NestLedgerApi;
+  let pendingAction = "save";
+
+  form.querySelectorAll('button[data-action]').forEach((btn) => {
+    btn.addEventListener("click", () => { pendingAction = btn.dataset.action; });
+  });
+
+  function collectRows() {
+    return Array.from(form.querySelectorAll("[data-transaction-id]")).map((tr) => {
+      const id = Number(tr.dataset.transactionId);
+      const get = (f) => tr.querySelector('[data-field="' + f + '"]');
+      const categoryVal = get("category").value;
+      return {
+        id,
+        merchant: get("merchant").value,
+        transaction_date: get("date").value || null,
+        amount: get("amount").value,
+        category_id: categoryVal === "" ? null : Number(categoryVal),
+        excluded: get("excluded").checked,
+        save_rule: get("save-rule").checked,
+      };
+    });
+  }
+
+  async function patchRow(row) {
+    const payload = {
+      merchant: row.merchant,
+      category_id: row.category_id,
+      excluded: row.excluded,
+      save_rule: row.save_rule,
+    };
+    if (row.transaction_date) payload.transaction_date = row.transaction_date;
+    if (row.amount !== "" && row.amount !== null) payload.amount = row.amount;
+    return api.apiFetch("/api/transactions/" + row.id, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const cardName = document.getElementById("card_name").value.trim();
+    const rows = collectRows();
+    const submitBtns = Array.from(form.querySelectorAll('button[type="submit"]'));
+    submitBtns.forEach((b) => { b.disabled = true; });
+    try {
+      // Save each row via the same API agents use.
+      for (const row of rows) {
+        await patchRow(row);
+      }
+      // Persist card name via the same API agents use.
+      await api.apiFetch("/api/imports/" + importId, {
+        method: "PATCH",
+        body: JSON.stringify({ card_name: cardName }),
+      });
+      if (pendingAction === "confirm") {
+        await api.apiFetch("/api/imports/" + importId + "/confirm", {
+          method: "POST",
+          body: JSON.stringify({ card_name: cardName || null }),
+        });
+        api.flash("Statement imported successfully.", "success");
+        window.location.href = "/spending/analyzer";
+      } else {
+        api.flash("Draft changes saved.", "success");
+        window.location.reload();
+      }
+    } catch (err) {
+      api.flash(err.message, "error");
+    } finally {
+      submitBtns.forEach((b) => { b.disabled = false; });
+    }
+  });
+
+  document.getElementById("deleteImportBtn").addEventListener("click", async () => {
+    if (!window.confirm("Delete this import and all of its transactions?")) return;
+    try {
+      await api.apiFetch("/api/imports/" + importId, { method: "DELETE" });
+      window.location.href = "/spending/statements";
+    } catch (err) {
+      api.flash(err.message, "error");
+    }
+  });
+})();
+</script>
 {% endblock %}
